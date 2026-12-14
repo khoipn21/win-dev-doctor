@@ -1080,6 +1080,8 @@ def test_fix_wslconfig_rejects_other_fix_options(monkeypatch, wsl_fix_env, extra
     import re
 
     plain_output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    import re
+
     assert result.exit_code == 2, result.output
     assert "--wslconfig" in plain_output
     assert wsl_fix_env.calls == []
@@ -1174,8 +1176,11 @@ def test_init_rejects_invalid_options_without_writing(tmp_path, monkeypatch, fla
 
     result = runner.invoke(app, ["init", flag])
 
+    import re
+
     assert result.exit_code == 2, result.output
-    assert flag in result.output
+    plain_output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert flag in plain_output
     assert not (tmp_path / ".wdd.toml").exists()
 
 
