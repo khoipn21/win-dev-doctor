@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from win_dev_doctor import __version__
 from win_dev_doctor.cli import app
 from win_dev_doctor.models import CheckResult, Status
+from win_dev_doctor.project_config import load_project_config
 
 runner = CliRunner()
 
@@ -1129,6 +1130,20 @@ def test_check_missing_category_matches_no_checks_error(monkeypatch) -> None:
     assert "No matching checks" in result.output
 
 
+@pytest.mark.parametrize("args", [[], ["--force"], ["-f"]])
+def test_init_writes_default_checks(tmp_path, monkeypatch, args) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WDD_CONFIG", str(tmp_path / "absent.toml"))
+    if args:
+        (tmp_path / ".wdd.toml").write_text('[wdd]\nchecks = ["docker"]\n', encoding="utf-8")
+
+    result = runner.invoke(app, ["init", *args])
+
+    assert result.exit_code == 0, result.output
+    assert "Created .wdd.toml" in result.output
+    assert load_project_config().checks == ("path", "env", "git", "ports")
+
+
 def test_init_creates_wdd_toml(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
@@ -1141,10 +1156,27 @@ def test_init_creates_wdd_toml(tmp_path, monkeypatch) -> None:
 
 def test_init_refuses_overwrite_without_force(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".wdd.toml").write_text("[wdd]\nchecks = []\n", encoding="utf-8")
+    config = tmp_path / ".wdd.toml"
+    original = b"# Keep my settings\r\n[wdd]\r\nchecks = []\r\n"
+    config.write_bytes(original)
+
     result = runner.invoke(app, ["init"])
+
     assert result.exit_code == 1
     assert "already exists" in result.output
+    assert "--force" in result.output
+    assert config.read_bytes() == original
+
+
+@pytest.mark.parametrize("flag", ["--overwrite", "--output"])
+def test_init_rejects_invalid_options_without_writing(tmp_path, monkeypatch, flag) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["init", flag])
+
+    assert result.exit_code == 2, result.output
+    assert flag in result.output
+    assert not (tmp_path / ".wdd.toml").exists()
 
 
 def test_fix_interactive_declines_all(monkeypatch) -> None:
