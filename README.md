@@ -443,11 +443,23 @@ source ~/.config/wdd/completion.bash
 
 Add the `source` line to `~/.bashrc` for future Git Bash sessions.
 
-To do both steps for you, run `wdd completion <shell> --install`. It saves the
-script to the same place, shows the line it will add to `~/.bashrc` or to the
-`$PROFILE.CurrentUserCurrentHost` that `powershell` / `pwsh` reports, asks
-before changing anything (`--yes` skips the prompt), backs up an existing
-profile to `<profile>.bak`, and does not add the line again if it is already there.
+In Zsh, run `wdd completion zsh --install` and open a new shell. If you
+export `ZDOTDIR`, use an absolute path. The installer uses `$ZDOTDIR/.zshrc`
+or `~/.zshrc` and initializes completion only if `compdef` isn't available.
+To set it up manually instead:
+
+```zsh
+mkdir -p "${ZDOTDIR:-$HOME}/.config/wdd"
+wdd completion zsh > "${ZDOTDIR:-$HOME}/.config/wdd/completion.zsh"
+(( $+functions[compdef] )) || { autoload -Uz compinit && compinit; } && source "${ZDOTDIR:-$HOME}/.config/wdd/completion.zsh"
+```
+
+Add the last line to `.zshrc` for future Zsh sessions.
+
+For any of these shells, `wdd completion <shell> --install` shows the script
+path and the line it will append to the profile, then asks for confirmation
+(`--yes` skips the prompt). It backs up an existing profile to `<profile>.bak`.
+If the line is already there, it only refreshes the script, without prompting.
 
 ## FAQ
 

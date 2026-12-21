@@ -179,6 +179,7 @@ class CompletionShell(str, Enum):
     powershell = "powershell"
     pwsh = "pwsh"
     bash = "bash"
+    zsh = "zsh"
 
 
 def _powershell_profile(executable: str) -> Path | None:
@@ -208,6 +209,18 @@ def _install_completion(shell: CompletionShell, script: str, *, yes: bool) -> No
         script_path = Path.home() / ".config" / "wdd" / "completion.bash"
         line = "source ~/.config/wdd/completion.bash"
         profile: Path | None = Path.home() / ".bashrc"
+    elif shell is CompletionShell.zsh:
+        zsh_dir = Path(os.environ.get("ZDOTDIR") or Path.home())
+        if not zsh_dir.is_absolute():
+            console.print("[red]ZDOTDIR must be an absolute path; nothing was changed.[/red]")
+            raise typer.Exit(code=1)
+        profile = zsh_dir / ".zshrc"
+        script_path = zsh_dir / ".config" / "wdd" / "completion.zsh"
+        # Typer uses compdef. Initialize it only if the user's shell hasn't already done so.
+        line = (
+            "(( $+functions[compdef] )) || { autoload -Uz compinit && compinit; } "
+            '&& source "${ZDOTDIR:-$HOME}/.config/wdd/completion.zsh"'
+        )
     else:
         local_app_data = os.environ.get("LOCALAPPDATA")
         if not local_app_data:
@@ -252,14 +265,14 @@ def completion(
     shell: Annotated[CompletionShell, typer.Argument(help="Shell to generate completion for.")],
     install: Annotated[
         bool,
-        typer.Option("--install", help="Save the script and load it from ~/.bashrc or $PROFILE."),
+        typer.Option("--install", help="Save the script and load it from .bashrc, .zshrc, or $PROFILE."),
     ] = False,
     yes: Annotated[
         bool,
         typer.Option("--yes", "-y", help="Skip confirmation prompt when using --install."),
     ] = False,
 ) -> None:
-    """Print shell completion for Windows PowerShell, PowerShell 7, or Git Bash."""
+    """Print shell completion for Windows PowerShell, PowerShell 7, Git Bash, or Zsh."""
     template = "powershell" if shell is CompletionShell.pwsh else shell.value
     script = get_completion_script(prog_name="wdd", complete_var="_WDD_COMPLETE", shell=template)
     if install:

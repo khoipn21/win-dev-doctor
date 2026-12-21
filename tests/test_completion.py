@@ -39,7 +39,71 @@ def completion_home(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+    monkeypatch.delenv("ZDOTDIR", raising=False)
     return home
+
+
+def test_completion_generates_zsh_without_installing(completion_home) -> None:
+    result = CliRunner().invoke(app, ["completion", "zsh"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("#compdef wdd")
+    assert "_WDD_COMPLETE=complete_zsh" in result.output
+    assert "compdef _wdd_completion wdd" in result.output
+    assert not list(completion_home.iterdir())
+
+
+def test_completion_install_zsh_uses_zdotdir_and_refreshes_only_script(
+    monkeypatch, tmp_path, completion_home
+) -> None:
+    zsh_dir = tmp_path / "custom $zsh dir"
+    zsh_dir.mkdir()
+    monkeypatch.setenv("ZDOTDIR", str(zsh_dir))
+    profile = zsh_dir / ".zshrc"
+    profile.write_text("export A=1", encoding="utf-8")
+    backup = zsh_dir / ".zshrc.bak"
+    script = zsh_dir / ".config" / "wdd" / "completion.zsh"
+    args = ["completion", "zsh", "--install"]
+
+    result = CliRunner().invoke(app, args, input="y\n")
+
+    assert result.exit_code == 0, result.output
+    installed = profile.read_text(encoding="utf-8")
+    assert installed.startswith("export A=1\n")
+    assert "autoload -Uz compinit" in installed
+    assert 'source "${ZDOTDIR:-$HOME}/.config/wdd/completion.zsh"' in installed
+    assert "compdef _wdd_completion wdd" in script.read_text(encoding="utf-8")
+
+    script.write_text("outdated", encoding="utf-8")
+    again = CliRunner().invoke(app, args)
+
+    assert again.exit_code == 0, again.output
+    assert "already" in again.output
+    assert profile.read_text(encoding="utf-8") == installed
+    assert backup.read_text(encoding="utf-8") == "export A=1"
+    assert "compdef _wdd_completion wdd" in script.read_text(encoding="utf-8")
+    assert not list(completion_home.iterdir())
+
+
+def test_completion_install_zsh_creates_profile_in_home(completion_home) -> None:
+    result = CliRunner().invoke(app, ["completion", "zsh", "--install", "-y"])
+
+    assert result.exit_code == 0, result.output
+    assert "completion.zsh" in (completion_home / ".zshrc").read_text(encoding="utf-8")
+    assert (completion_home / ".config" / "wdd" / "completion.zsh").is_file()
+    assert not (completion_home / ".zshrc.bak").exists()
+
+
+def test_completion_install_zsh_rejects_relative_zdotdir(monkeypatch, tmp_path, completion_home) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ZDOTDIR", "relative")
+
+    result = CliRunner().invoke(app, ["completion", "zsh", "--install", "--yes"])
+
+    assert result.exit_code == 1
+    assert "ZDOTDIR" in result.output
+    assert not (tmp_path / "relative").exists()
+    assert not list(completion_home.iterdir())
 
 
 def test_completion_install_bash_appends_source_line_once_with_backup(completion_home) -> None:
@@ -61,16 +125,17 @@ def test_completion_install_bash_appends_source_line_once_with_backup(completion
     assert bashrc.read_text(encoding="utf-8").count("completion.bash") == 1
 
 
-def test_completion_install_declined_leaves_profile_untouched(completion_home) -> None:
-    bashrc = completion_home / ".bashrc"
-    bashrc.write_text("export A=1\n", encoding="utf-8")
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_completion_install_declined_leaves_profile_untouched(completion_home, shell) -> None:
+    profile = completion_home / f".{shell}rc"
+    profile.write_text("export A=1\n", encoding="utf-8")
 
-    result = CliRunner().invoke(app, ["completion", "bash", "--install"], input="n\n")
+    result = CliRunner().invoke(app, ["completion", shell, "--install"], input="n\n")
 
     assert result.exit_code == 0, result.output
     assert "Aborted" in result.output
-    assert bashrc.read_text(encoding="utf-8") == "export A=1\n"
-    assert not (completion_home / ".bashrc.bak").exists()
+    assert profile.read_text(encoding="utf-8") == "export A=1\n"
+    assert not profile.with_name(profile.name + ".bak").exists()
     assert not (completion_home / ".config").exists()
 
 
