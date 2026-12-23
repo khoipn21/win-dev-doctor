@@ -81,12 +81,19 @@ wdd check --summary-only  # Only the final ok/info/warn/fail line
 wdd check --category toolchain  # Restrict checks to one category
 wdd check --parallel      # Run up to four checks at once in the same result order
 wdd check --timeout 30    # Fail any check that runs longer than 30 seconds
+wdd check --only pip-config,git --watch --interval 2  # Retry failures every two seconds
 wdd check --plain       # ASCII status tags like [WARN] and borders without colors
 wdd check --clipboard   # Copy the Markdown report to the clipboard
 ```
 
 Use `--strict` (or its alias `--fail-on-warn`) in CI or pre-commit hooks when warnings should fail the check.
 It also works with `--json`, which still prints the full report.
+
+`wdd check --watch` runs the selected checks once, then retries only `FAIL` results (`WARN` too with
+`--strict`). Each resolved check drops out of the retry loop. Set `--interval` to 0.2–3600 seconds
+(default 5). Progress goes to stderr; stdout gets one final report for the full selection. The command
+exits as soon as nothing is failing, or with code 130 if you press Ctrl+C. For continuous monitoring
+of all selected checks, even healthy ones, use `wdd watch --only pip-config,git` instead.
 
 `--timeout` accepts any positive number of seconds up to 3600 and can also be set once through the
 `WDD_CHECK_TIMEOUT` environment variable; an explicit flag wins over the variable. Checks run without a

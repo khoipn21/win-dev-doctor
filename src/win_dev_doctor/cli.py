@@ -282,7 +282,11 @@ def completion(
 
 
 def _timed_check(
-    check: BaseCheck, *, isolate_failure: bool = False, timeout: float | None = None
+    check: BaseCheck,
+    *,
+    isolate_failure: bool = False,
+    timeout: float | None = None,
+    timed_out: dict[str, threading.Thread] | None = None,
 ) -> tuple[CheckResult, float]:
     started = time.perf_counter()
     finished: list[CheckResult] = []
@@ -303,6 +307,8 @@ def _timed_check(
         if worker.is_alive():
             # The check is abandoned rather than killed: a stuck subprocess may
             # not be interruptible, so the report simply moves on without it.
+            if timed_out is not None:
+                timed_out[check.id] = worker
             return (
                 CheckResult(
                     check.id,
@@ -324,6 +330,61 @@ def _timed_check(
     else:
         result = finished[0]
     return result, round((time.perf_counter() - started) * 1000, 2)
+
+
+def _run_selected_checks(
+    checks: list[BaseCheck],
+    *,
+    parallel: bool,
+    timeout: float | None,
+    watch_interval: float | None,
+    failures: tuple[Status, ...],
+    ascii_mode: bool,
+) -> list[tuple[CheckResult, float]]:
+    """Keep the latest result per selected check, in discovery order until the final sort."""
+    watching = watch_interval is not None
+    timed_out: dict[str, threading.Thread] | None = {} if watching and timeout is not None else None
+    run = partial(_timed_check, isolate_failure=parallel or watching, timeout=timeout, timed_out=timed_out)
+
+    def run_batch(batch: list[BaseCheck]) -> list[tuple[CheckResult, float]]:
+        if not parallel:
+            return [run(check) for check in batch]
+        with ThreadPoolExecutor(max_workers=min(4, len(batch))) as executor:
+            return list(executor.map(run, batch))
+
+    if watch_interval is None:
+        return run_batch(checks)
+
+    try:
+        pairs = run_batch(checks)
+        pending = [i for i, (result, _) in enumerate(pairs) if result.status in failures]
+        while pending:
+            # Keep stdout a single complete report, even for JSON, SARIF and JUnit.
+            for i in pending:
+                result = pairs[i][0]
+                line = f"{result.status.value.upper()} {result.check_id}: {result.summary}"
+                typer.echo(_to_ascii(line) if ascii_mode else line, err=True)
+            typer.echo(f"Retrying in {watch_interval:g}s (Ctrl+C to stop).", err=True)
+            time.sleep(watch_interval)
+            # A timeout leaves its daemon thread running. Never pile up workers for a stuck check.
+            ready = pending
+            if timed_out:
+                ready = [
+                    i for i in pending
+                    if checks[i].id not in timed_out or not timed_out[checks[i].id].is_alive()
+                ]
+                if not ready:
+                    continue
+            retries = run_batch([checks[i] for i in ready])
+            for i, pair in zip(ready, retries, strict=True):
+                pairs[i] = pair
+                if pair[0].status not in failures:
+                    typer.echo(f"Resolved: {pair[0].check_id}", err=True)
+            pending = [i for i in pending if pairs[i][0].status in failures]
+        return pairs
+    except KeyboardInterrupt:
+        typer.echo("Check watch interrupted.", err=True)
+        raise typer.Exit(code=130) from None
 
 
 def _sort_check_pairs(
@@ -607,8 +668,21 @@ def check(
             ),
         ),
     ] = None,
+    watch: Annotated[
+        bool,
+        typer.Option("--watch", "-w", help="Retry failures until resolved (also warnings with --strict)."),
+    ] = False,
+    interval: Annotated[
+        float | None,
+        typer.Option("--interval", "-i", help="Seconds between --watch retries (0.2 to 3600, default 5)."),
+    ] = None,
 ) -> None:
     """Run all Windows developer health checks."""
+    if interval is not None:
+        if not watch:
+            raise typer.BadParameter("Requires --watch.", param_hint="--interval")
+        if not 0.2 <= interval <= 3600:
+            raise typer.BadParameter("Use an interval from 0.2 to 3600 seconds.", param_hint="--interval")
     format_mode = report_format.strip().lower()
     if format_mode not in ("table", "sarif", "junit"):
         raise typer.BadParameter("Choose table, sarif, or junit.", param_hint="--format")
@@ -676,19 +750,21 @@ def check(
         output.print("[red]No matching checks found.[/red] Run `wdd list` to see available IDs.")
         raise typer.Exit(code=1)
 
-    if parallel:
-        with ThreadPoolExecutor(max_workers=min(4, len(checks))) as executor:
-            pairs = list(
-                executor.map(partial(_timed_check, isolate_failure=True, timeout=check_timeout), checks)
-            )
-    else:
-        pairs = [_timed_check(check, timeout=check_timeout) for check in checks]
+    failures = (Status.FAIL, Status.WARN) if strict else (Status.FAIL,)
+    pairs = _run_selected_checks(
+        checks,
+        parallel=parallel,
+        timeout=check_timeout,
+        watch_interval=(interval or 5.0) if watch else None,
+        failures=failures,
+        ascii_mode=ascii_mode or plain,
+    )
 
     pairs = _sort_check_pairs(pairs, sort_mode)
     results = [res for res, _ in pairs]
     timings_ms = [ms for _, ms in pairs]
     counts = {s: sum(1 for r in results if r.status == s) for s in Status}
-    failed = counts[Status.FAIL] > 0 or (strict and counts[Status.WARN] > 0)
+    failed = any(counts[status] for status in failures)
 
     if format_mode == "sarif":
         typer.echo(render_sarif_report(results, location=location))
